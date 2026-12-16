@@ -3,6 +3,7 @@
 Copia web/, el .wasm compilado y la carpeta music/, y genera
 music/lista.json con las canciones encontradas para que la página las liste.
 """
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -29,5 +30,18 @@ if origen.is_dir():
             shutil.copy2(f, musica / f.name)
             canciones.append(f.name)
 (musica / "lista.json").write_text(json.dumps(canciones, ensure_ascii=False, indent=1), encoding="utf-8")
+
+# Huella del contenido en cada referencia (audio.js?v=...): GitHub Pages deja
+# que el navegador guarde los archivos 10 min, y sin esto podía mezclar un
+# index.html nuevo con un audio.js o un .wasm viejos y romper la página.
+indice = DIST / "index.html"
+html = indice.read_text(encoding="utf-8")
+for archivo in ["gl.js", "audio.js", WASM.name, "icono.svg", "icono-32.png", "icono-180.png"]:
+    huella = hashlib.sha256((DIST / archivo).read_bytes()).hexdigest()[:10]
+    for comilla in ('"', "'"):
+        viejo = f"{comilla}{archivo}{comilla}"
+        assert viejo in html or comilla == "'", f"index.html no referencia {archivo}"
+        html = html.replace(viejo, f"{comilla}{archivo}?v={huella}{comilla}")
+indice.write_text(html, encoding="utf-8")
 
 print(f"dist/ listo con {len(canciones)} cancion(es) de music/")
