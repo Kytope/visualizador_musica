@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Visualizador de música · Rust + WebAssembly</title>
+  <style>
+    :root {
+      /* --mezcla la actualiza audio.js con el color que Rust está dibujando. */
+      --mezcla: rgb(150 170 200);
+      --tinta: #ecebf3;
+      --tinta-suave: #a9a7b8;
+      --superficie: rgb(14 13 20 / 0.66);
+      --superficie-alta: rgb(255 255 255 / 0.07);
+      --linea: rgb(255 255 255 / 0.09);
+      --foco: #b9d4ff;
+      --radio: 14px;
+      --curva: cubic-bezier(0.16, 1, 0.3, 1);
+      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--tinta); }
+    ::selection { background: var(--mezcla); color: #0b0a10; }
+    canvas#glcanvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      margin: 0; padding: 0; z-index: 0; outline: none;
+    }
+    [hidden] { display: none !important; }
+    svg.ic { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.75;
+             stroke-linecap: round; stroke-linejoin: round; display: block; }
+
+    /* ---------- Panel ---------- */
+    #panel {
+      position: absolute; left: 50%; bottom: 20px; z-index: 1;
+      width: min(920px, calc(100vw - 24px));
+      transform: translateX(-50%);
+      display: flex; flex-direction: column; gap: 8px;
+      transition: opacity 0.5s var(--curva), transform 0.5s var(--curva);
+    }
+    #panel.oculto { opacity: 0; transform: translate(-50%, 12px); pointer-events: none; }
+
+    .barra-transporte, .lista {
+      background: var(--superficie);
+      /* El desenfoque es funcional: separa el texto de la escena en movimiento. */
+      backdrop-filter: blur(16px) saturate(1.3);
+      -webkit-backdrop-filter: blur(16px) saturate(1.3);
+      border: 1px solid var(--linea);
+      border-radius: var(--radio);
+    }
+    .barra-transporte {
+      display: grid; min-width: 0;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-areas: "transporte pista volumen fuentes";
+      align-items: center; gap: 18px;
+      padding: 10px 14px;
+    }
+    .grupo { display: flex; align-items: center; gap: 4px; }
+    .transporte { grid-area: transporte; }
+    .pista { grid-area: pista; flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; }
+    .volumen { grid-area: volumen; gap: 6px; }
+    .fuentes { grid-area: fuentes; padding-left: 14px; border-left: 1px solid var(--linea); }
+
+    /* ---------- Botones de ícono ---------- */
+    .icono {
+      position: relative; display: inline-grid; place-items: center;
+      width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px;
+      background: transparent; color: var(--tinta-suave); cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s var(--curva);
+    }
+    .icono:hover { background: var(--superficie-alta); color: var(--tinta); }
+    .icono:active { transform: scale(0.92); }
+    .icono:focus-visible, .icono:has(input:focus-visible) { outline: 2px solid var(--foco); outline-offset: 2px; }
+    .icono[aria-pressed="true"] { color: var(--tinta); background: rgb(255 92 92 / 0.22); }
+    .icono[aria-expanded="true"] { color: var(--tinta); background: var(--superficie-alta); }
+    .icono.principal {
+      width: 44px; height: 44px; border-radius: 50%;
+      background: var(--mezcla); color: #0b0a10;
+      transition: background-color 0.2s linear, transform 0.15s var(--curva);
+    }
+    .icono.principal:hover { background: var(--mezcla); color: #0b0a10; filter: brightness(1.12); }
+    .icono.principal svg.ic { stroke-width: 0; fill: currentColor; width: 18px; height: 18px; }
+    #archivo { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+    /* Íconos que alternan según estado */
+    #panel[data-estado="sonando"] .si-pausado, #panel:not([data-estado="sonando"]) .si-sonando { display: none; }
+    #silencio[aria-pressed="true"] .si-con-sonido, #silencio[aria-pressed="false"] .si-silencio { display: none; }
+
+    /* ---------- Pista ---------- */
+    .pista-linea { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; }
+    #titulo {
+      font-size: 14px; font-weight: 600; letter-spacing: -0.01em;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #titulo.vacio { font-weight: 400; color: var(--tinta-suave); }
+    #tiempo { font-size: 12px; color: var(--tinta-suave); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    /* ---------- Deslizadores ---------- */
+    .deslizador {
+      --progreso: 0%;
+      -webkit-appearance: none; appearance: none;
+      width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer;
+    }
+    .deslizador:disabled { cursor: default; opacity: 0.4; }
+    .deslizador::-webkit-slider-runnable-track {
+      height: 4px; border-radius: 2px;
+      background: linear-gradient(to right, var(--mezcla) var(--progreso), rgb(255 255 255 / 0.16) var(--progreso));
+      transition: height 0.15s var(--curva);
+    }
+    .deslizador::-moz-range-track { height: 4px; border-radius: 2px; background: rgb(255 255 255 / 0.16); }
+    .deslizador::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--mezcla); }
+    .deslizador::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%;
+      background: var(--tinta); transform: scale(0); transition: transform 0.15s var(--curva);
+    }
+    .deslizador::-moz-range-thumb {
+      width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--tinta);
+      transform: scale(0); transition: transform 0.15s var(--curva);
+    }
+    .deslizador:hover::-webkit-slider-thumb, .deslizador:focus-visible::-webkit-slider-thumb, .deslizador:active::-webkit-slider-thumb { transform: scale(1); }
+    .deslizador:hover::-moz-range-thumb, .deslizador:focus-visible::-moz-range-thumb, .deslizador:active::-moz-range-thumb { transform: scale(1); }
+    .deslizador:focus-visible { outline: none; }
+    .deslizador:focus-visible::-webkit-slider-runnable-track { box-shadow: 0 0 0 2px var(--foco); }
+    .deslizador:focus-visible::-moz-range-track { box-shadow: 0 0 0 2px var(--foco); }
+    #volumen { width: 96px; }
+
+    /* ---------- Lista ---------- */
+    .lista { padding: 8px; max-height: min(40vh, 360px); display: flex; flex-direction: column; }
+    .lista-cabecera { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 10px 8px; }
+    .lista-cabecera h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -0.01em; }
+    #lista-cuenta { font-size: 12px; color: var(--tinta-suave); font-variant-numeric: tabular-nums; }
+    #lista {
+      list-style: none; margin: 0; padding: 0; overflow-y: auto; counter-reset: pista;
+      scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 0.2) transparent;
+    }
+    #lista::-webkit-scrollbar { width: 8px; }
+    #lista::-webkit-scrollbar-thumb { background: rgb(255 255 255 / 0.2); border-radius: 4px; }
+    #lista li { counter-increment: pista; }
+    #lista button {
+      display: grid; grid-template-columns: 2.2em minmax(0, 1fr); align-items: center; gap: 4px;
+      width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+      background: transparent; color: var(--tinta-suave); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+    #lista button::before {
+      content: counter(pista); font-size: 12px; font-variant-numeric: tabular-nums; color: rgb(255 255 255 / 0.35);
+    }
+    #lista button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #lista button:hover { background: var(--superficie-alta); color: var(--tinta); }
+    #lista button:focus-visible { outline: 2px solid var(--foco); outline-offset: -2px; }
+    #lista li.actual button { color: var(--tinta); font-weight: 600; }
+    #lista li.actual button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--mezcla); justify-self: start; margin-left: 2px; }
+
+    /* ---------- Arrastrar un archivo ---------- */
+    body.arrastrando .barra-transporte { border-color: var(--mezcla); }
+    body.arrastrando #titulo { color: var(--tinta); }
+
+    /* ---------- Pantallas angostas ---------- */
+    @media (max-width: 680px) {
+      #panel { bottom: 12px; }
+      .barra-transporte {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas: "pista pista pista" "transporte volumen fuentes";
+        gap: 10px 8px; padding: 12px;
+      }
+      .fuentes { padding-left: 8px; }
+      #volumen { width: 72px; }
+    }
+    @media (max-width: 440px) {
+      /* En el teléfono se usan los botones físicos de volumen. */
+      #volumen { display: none; }
+      .barra-transporte { gap: 10px 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 0s !important; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glcanvas" tabindex="1"></canvas>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></symbol>
+    <symbol id="i-pausa" viewBox="0 0 24 24"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></symbol>
+    <symbol id="i-anterior" viewBox="0 0 24 24"><path d="M18 6.5v11L9.5 12Z"/><path d="M6 6v12"/></symbol>
+    <symbol id="i-siguiente" viewBox="0 0 24 24"><path d="M6 6.5v11l8.5-5.5Z"/><path d="M18 6v12"/></symbol>
+    <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5Z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-silencio" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5Z"/><path d="m16 9.5 5 5"/><path d="m21 9.5-5 5"/></symbol>
+    <symbol id="i-abrir" viewBox="0 0 24 24"><path d="M9 18V6.5l10-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></symbol>
+    <symbol id="i-lista" viewBox="0 0 24 24"><path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h7"/><path d="M17 14v6"/><circle cx="15.5" cy="19.5" r="1.5"/><path d="M17 14l3 -1"/></symbol>
+  </svg>
+
+  <div id="panel" data-estado="detenido">
+    <section id="lista-panel" class="lista" aria-label="Canciones" hidden>
+      <header class="lista-cabecera"><h2>Canciones</h2><span id="lista-cuenta"></span></header>
+      <ul id="lista"></ul>
+    </section>
+
+    <div class="barra-transporte">
+      <div class="grupo transporte">
+        <button id="anterior" class="icono" type="button" aria-label="Canción anterior" title="Anterior (←)" hidden>
+          <svg class="ic"><use href="#i-anterior"/></svg>
+        </button>
+        <button id="pausa" class="icono principal" type="button" aria-label="Reproducir" title="Reproducir / pausa (espacio)">
+          <svg class="ic si-pausado"><use href="#i-play"/></svg>
+          <svg class="ic si-sonando"><use href="#i-pausa"/></svg>
+        </button>
+        <button id="siguiente" class="icono" type="button" aria-label="Canción siguiente" title="Siguiente (→)" hidden>
+          <svg class="ic"><use href="#i-siguiente"/></svg>
+        </button>
+      </div>
+
+      <div class="grupo pista">
+        <div class="pista-linea">
+          <span id="titulo" class="vacio" aria-live="polite">Elige una canción o arrastra un archivo aquí</span>
+          <span id="tiempo">0:00 / 0:00</span>
+        </div>
+        <input id="barra" class="deslizador" type="range" min="0" max="1000" value="0" aria-label="Posición en la canción" disabled>
+      </div>
+
+      <div class="grupo volumen">
+        <button id="silencio" class="icono" type="button" aria-pressed="false" aria-label="Silenciar" title="Silenciar (M)">
+          <svg class="ic si-con-sonido"><use href="#i-vol"/></svg>
+          <svg class="ic si-silencio"><use href="#i-silencio"/></svg>
+        </button>
+        <input id="volumen" class="deslizador" type="range" min="0" max="100" value="100" aria-label="Volumen" title="Volumen (↑/↓)">
+      </div>
+
+      <div class="grupo fuentes">
+        <label class="icono" title="Abrir un archivo de audio">
+          <svg class="ic"><use href="#i-abrir"/></svg>
+          <input id="archivo" type="file" accept="audio/*" aria-label="Abrir un archivo de audio">
+        </label>
+        <button id="mic" class="icono" type="button" aria-pressed="false" aria-label="Usar el micrófono" title="Micrófono">
+          <svg class="ic"><use href="#i-mic"/></svg>
+        </button>
+        <button id="ver-lista" class="icono" type="button" aria-expanded="false" aria-controls="lista-panel" aria-label="Lista de canciones" title="Lista de canciones" hidden>
+          <svg class="ic"><use href="#i-lista"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="gl.js"></script>
+  <script src="audio.js"></script>
+  <script>load("visualizador_musica.wasm");</script>
+</body>
+</html>

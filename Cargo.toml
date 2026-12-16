@@ -1,0 +1,15 @@
+[package]
+name = "visualizador_musica"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Sin la feature "audio": el audio lo maneja el navegador (Web Audio API)
+macroquad = { version = "0.4", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 3
