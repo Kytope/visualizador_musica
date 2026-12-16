@@ -1,7 +1,6 @@
 # Visualizador de música (Rust + WebAssembly)
 
-Traducción a Rust del sketch `cubes.pde` (Processing + Minim): cubos que
-vuelan hacia la cámara (uno por banda), muros que laten y líneas de espectro en
+Cubos que vuelan hacia la cámara (uno por banda), muros que laten y líneas de espectro en
 las esquinas. El color es una mezcla RGB que satura: rojo = graves,
 verde = medios, azul = agudos; con los tres a la vez se ve blanco.
 
@@ -40,12 +39,3 @@ cargo run                 # ventana de escritorio con señal sintética (sin aud
 .\build_web.ps1           # compila a wasm y arma dist/
 python -m http.server 8000 -d dist  # abrir http://localhost:8000
 ```
-
-El micrófono sólo funciona en `localhost` o HTTPS (GitHub Pages es HTTPS).
-
-## Publicar en GitHub Pages
-
-1. Sube esta carpeta como raíz de un repositorio (rama `main`).
-2. En **Settings → Pages**, en *Source* elige **GitHub Actions**.
-3. Cada push a `main` ejecuta `.github/workflows/pages.yml`, que compila el wasm,
-   arma `dist/` (incluida tu carpeta `music/`) y lo publica.

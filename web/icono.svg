@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Cubo del visualizador: caras oscuras, aristas claras, inclinado -->
+  <g transform="rotate(-14 32 33)" stroke="#ecebf3" stroke-width="2.4" stroke-linejoin="round">
+    <path d="M32 7 54.5 20 32 33 9.5 20Z" fill="#1c1b26"/>
+    <path d="M9.5 20 32 33v26L9.5 46Z" fill="#0b0a10"/>
+    <path d="M32 33 54.5 20v26L32 59Z" fill="#13121b"/>
+  </g>
+</svg>
