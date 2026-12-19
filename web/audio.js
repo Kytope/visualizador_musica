@@ -371,10 +371,12 @@ ui.siguiente.addEventListener("click", () => reproducirPista(viz.actual + 1));
 
 // --- Teclado -----------------------------------------------------------------
 window.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT" || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // Con un deslizador enfocado por teclado, las flechas lo mueven a él.
+  if (e.target.type === "range" && e.code.startsWith("Arrow")) return;
   switch (e.code) {
     case "Space":
-      if (e.target.tagName === "BUTTON") return; // el botón enfocado ya responde
+      if (e.target.tagName === "BUTTON" || e.target.type === "file") return; // el control enfocado ya responde
       e.preventDefault();
       alternarPausa();
       break;
@@ -399,6 +401,13 @@ window.addEventListener("keydown", (e) => {
       if (viz.lista.length) alternarLista();
       break;
   }
+});
+
+// Un control usado con el mouse no se queda con el foco: si no, las flechas
+// moverían el deslizador y el espacio volvería a apretar el último botón.
+// (detail es 0 cuando el "click" viene del teclado: ahí el foco se respeta.)
+window.addEventListener("click", (e) => {
+  if (e.detail > 0 && ui.panel.contains(document.activeElement)) document.activeElement.blur();
 });
 
 // --- Arrastrar y soltar un archivo en cualquier parte -------------------------

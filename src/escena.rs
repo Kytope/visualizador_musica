@@ -5,6 +5,12 @@
 //! de alto, con la cámara por defecto de P3D (fov 60°, ojo en
 //! z = (height/2)/tan(30°)). Así todas las constantes del sketch valen tal cual.
 //! Todo lo que el sketch hace "por frame" se escala por `frames` (dt * 60).
+//!
+//! Agregados que no están en el sketch: el empujón de cámara, la onda de choque
+//! y el color por profundidad (cada objeto usa el color que sonaba hace
+//! `retardo(z)` segundos, así los cambios recorren el túnel hacia el fondo).
+
+use std::collections::VecDeque;
 
 use crate::audio::{Analizador, SPEC, SPEC_HI};
 
@@ -28,6 +34,13 @@ use macroquad::prelude::*;
 /// Alto de la pantalla virtual (el sketch corre en fullScreen 1080p).
 const ALTO: f32 = 1080.0;
 const N_MUROS: usize = 500;
+/// Cuánto avanza la cámara con un golpe de bombo a pleno (el ojo está a ~935).
+const EMPUJON: f32 = 110.0;
+/// Segundos que tarda un cambio de color en recorrer el túnel (10000 unidades).
+const RETARDO_FONDO: f32 = 1.5;
+/// Velocidad de la onda de choque (unidades por segundo) y ancho de su halo.
+const VEL_ONDA: f32 = 7000.0;
+const HALO_ONDA: f32 = 450.0;
 
 /// color(r, g, b) de Processing: canales 0..255 que saturan.
 fn rgb(r: f32, g: f32, b: f32, a: f32) -> Color {
@@ -72,10 +85,8 @@ impl Cubo {
         vec3(r(), r(), r())
     }
 
-    /// El color del sketch, color(scoreLow*0.67, scoreMid*0.67, scoreHi*0.67),
-    /// ya saturado, con una variación leve propia de cada cubo: todos son
-    /// variantes del mismo color (si el global es blanco, quedan blancos
-    /// cálidos, fríos o algo grises).
+    /// El color que corresponde a su profundidad, con una variación leve propia
+    /// de cada cubo.
     fn color(&self, global: Color) -> Color {
         let c = vec3(global.r, global.g, global.b) * self.matiz * self.brillo;
         Color::new(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0), 1.0)
@@ -96,7 +107,54 @@ impl Mur {
     const MAX_Z: f32 = 50.0;
 }
 
+/// Mezcla de `a` hacia blanco; t = 0..1.
+fn aclarar(c: Color, t: f32) -> Color {
+    let f = |v: f32| v + (1.0 - v) * t;
+    Color::new(f(c.r), f(c.g), f(c.b), c.a)
+}
+
+fn oscurecer(c: Color, k: f32, alfa: f32) -> Color {
+    Color::new(c.r * k, c.g * k, c.b * k, (alfa / 255.0).clamp(0.0, 1.0))
+}
+
+/// Hace cuántos segundos sonaba el color que se ve a esta profundidad.
+fn retardo(z: f32) -> f32 {
+    (-z).max(0.0) / 10000.0 * RETARDO_FONDO
+}
+
+/// Colores de los últimos segundos, del más nuevo al más viejo.
+#[derive(Default)]
+struct Historial {
+    reloj: f32,
+    colores: VecDeque<(f32, Color)>,
+}
+
+impl Historial {
+    fn agregar(&mut self, c: Color, dt: f32) {
+        self.reloj += dt;
+        self.colores.push_front((self.reloj, c));
+        while self.colores.back().is_some_and(|(t, _)| self.reloj - t > RETARDO_FONDO + 0.2) {
+            self.colores.pop_back();
+        }
+    }
+
+    fn en(&self, z: f32) -> Color {
+        let t = self.reloj - retardo(z);
+        let i = self.colores.partition_point(|(ti, _)| *ti > t);
+        // Recién empezado no hay historia: usar lo más viejo que haya.
+        self.colores.get(i).or(self.colores.back()).map_or(BLACK, |(_, c)| *c)
+    }
+}
+
+/// Anillo de luz que nace en la cámara con cada golpe y corre hacia el fondo.
+struct Onda {
+    z: f32,
+    fuerza: f32,
+}
+
 pub struct Escena {
+    historial: Historial,
+    ondas: Vec<Onda>,
     cubos: Vec<Cubo>,
     murs: Vec<Mur>,
     ancho: f32,
@@ -118,22 +176,45 @@ impl Escena {
                 Mur { x, y, z: rand::gen_range(Mur::STARTING_Z, Mur::MAX_Z), size_x: sx, size_y: sy }
             })
             .collect();
-        Self { cubos: (0..nb_cubos).map(|_| Cubo::new(ancho)).collect(), murs, ancho }
+        Self {
+            historial: Historial::default(),
+            ondas: Vec::new(),
+            cubos: (0..nb_cubos).map(|_| Cubo::new(ancho)).collect(),
+            murs,
+            ancho,
+        }
     }
 
     /// Avanza y dibuja un frame (el `draw()` del sketch).
     pub fn frame(&mut self, an: &Analizador, frames: f32) {
         self.ajustar_ancho();
-        let (low, mid, hi, global) = (an.score_low, an.score_mid, an.score_hi, an.score_global);
+        let global = an.score_global;
         let ancho = self.ancho;
 
-        // background(scoreLow/100, scoreMid/100, scoreHi/100)
-        clear_background(rgb(low / 100.0, mid / 100.0, hi / 100.0, 255.0));
+        let dt = frames / 60.0;
+        let [r, g, b] = an.mezcla.tono.map(|v| v * an.mezcla.brillo);
+        let mezcla = Color::new(r, g, b, 1.0);
+        publicar_color(mezcla);
+        self.historial.agregar(aclarar(mezcla, an.destello() * 0.85), dt);
+        let historial = &self.historial;
+
+        for o in &mut self.ondas {
+            o.z -= VEL_ONDA * dt;
+        }
+        self.ondas.retain(|o| o.z > Mur::STARTING_Z);
+        if an.hay_golpe() {
+            self.ondas.push(Onda { z: Mur::MAX_Z, fuerza: an.pulso() });
+        }
+        let ondas = &self.ondas;
+        // Fondo casi negro, como el del sketch; el destello no lo aclara.
+        clear_background(oscurecer(mezcla, 0.04, 255.0));
 
         // Cámara por defecto de Processing.
         let ojo_z = (ALTO / 2.0) / 30f32.to_radians().tan();
+        // Cada golpe la empuja hacia adelante y vuelve sola a su lugar.
+        let ojo = vec3(0.0, 0.0, ojo_z - EMPUJON * an.pulso());
         set_camera(&Camera3D {
-            position: vec3(0.0, 0.0, ojo_z),
+            position: ojo,
             target: Vec3::ZERO,
             up: Vec3::Y,
             fovy: 60f32.to_radians(),
@@ -141,13 +222,10 @@ impl Escena {
             z_far: ojo_z * 10.0,
             ..Default::default()
         });
-        let ojo = vec3(0.0, 0.0, ojo_z);
         // Coordenadas de Processing -> mundo (centrado, y hacia arriba).
         let p = |x: f32, y: f32, z: f32| vec3(x - ancho / 2.0, ALTO / 2.0 - y, z);
 
         // --- Cubos ----------------------------------------------------------
-        let mezcla = rgb(low * 0.67, mid * 0.67, hi * 0.67, 255.0);
-        publicar_color(mezcla);
         let mut caras = Lote::default();
         let mut trazos = Trazos::new(ojo, ojo_z);
         // strokeWeight(1 + scoreGlobal/300), con tope para que no se empaste.
@@ -167,7 +245,7 @@ impl Escena {
                 let s = |bit: usize| if k & bit != 0 { 0.5 } else { -0.5 };
                 modelo.transform_point3(vec3(s(1), s(2), s(4)))
             });
-            caras.cubo(&v, c.color(mezcla));
+            caras.cubo(&v, c.color(historial.en(c.z)));
             if borde.a > 0.0 {
                 for (a, b) in ARISTAS {
                     trazos.linea(v[a], v[b], grosor_cubo, borde);
@@ -194,7 +272,8 @@ impl Escena {
         for i in 1..SPEC {
             // (i/50) es división entera en el sketch.
             let banda = an.banda(i) * (1 + i / 50) as f32;
-            let color = rgb(100.0 + low, 100.0 + mid, 100.0 + hi, 255.0 - i as f32);
+            let mut color = aclarar(historial.en(dist * i as f32), 0.25);
+            color.a = (1.0 - i as f32 / 255.0).max(0.0);
             if color.a > 0.0 {
                 let (pa, pb) = (anterior * height_mult, banda * height_mult);
                 let (z0, z1) = (dist * (i - 1) as f32, dist * i as f32);
@@ -223,6 +302,19 @@ impl Escena {
             }
             anterior = banda;
         }
+
+        // --- Onda de choque: un marco de luz sobre los bordes del túnel -------
+        for o in ondas {
+            let cerca = 1.0 - o.z / Mur::STARTING_Z;
+            let mut color = aclarar(historial.en(o.z), 0.5);
+            color.a = (o.fuerza * cerca).clamp(0.0, 1.0);
+            // Más fino a lo lejos, como si tuviera un grosor real.
+            let px = 10.0 * ojo_z / (ojo_z - o.z);
+            let e = [(0.0, 0.0), (ancho, 0.0), (ancho, ALTO), (0.0, ALTO)].map(|(x, y)| p(x, y, o.z));
+            for k in 0..4 {
+                trazos.linea(e[k], e[(k + 1) % 4], px.max(1.5), color);
+            }
+        }
         trazos.dibujar();
 
         // --- Murs (rectángulos transparentes), del fondo hacia el frente ---
@@ -234,18 +326,24 @@ impl Escena {
             let intensidad = an.banda(i % bandas_murs).min(100.0);
             let niebla = 255.0 + m.z / 25.0;
             let centro = p(m.x, m.y, m.z);
+            // 0..1 según qué tan cerca pasa una onda de choque.
+            let luz = ondas
+                .iter()
+                .map(|o| o.fuerza * (1.0 - (m.z - o.z).abs() / HALO_ONDA).max(0.0))
+                .fold(0.0, f32::max);
+            let color = aclarar(historial.en(m.z), luz * 0.35);
 
             // Banda que crece con la intensidad.
             let a1 = ((global - 5.0) / 1000.0) * niebla;
             if a1 > 0.0 {
                 let tam = vec3(m.size_x * intensidad / 100.0, m.size_y * intensidad / 100.0, 20.0);
-                draw_cube(centro, tam, None, rgb(low * 0.67, mid * 0.67, hi * 0.67, a1));
+                draw_cube(centro, tam, None, oscurecer(color, 1.0, a1));
             }
             // Banda de tamaño fijo.
-            let a2 = (global / 5000.0) * niebla;
+            let a2 = (global / 5000.0 + luz * 0.5) * niebla;
             if a2 > 0.0 {
                 let tam = vec3(m.size_x, m.size_y, 10.0);
-                draw_cube(centro, tam, None, rgb(low * 0.5, mid * 0.5, hi * 0.5, a2));
+                draw_cube(centro, tam, None, oscurecer(color, 0.75 + 0.25 * luz, a2));
             }
 
             m.z += (global / 150.0).powi(2) * frames;

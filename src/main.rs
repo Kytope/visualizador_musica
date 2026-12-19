@@ -3,8 +3,8 @@
 //!
 //! Traducción del sketch `cubes.pde` de Processing (Minim):
 //! cubos que vuelan hacia la cámara (uno por banda), muros que laten,
-//! líneas de espectro en las esquinas y un color RGB =
-//! graves / medios / agudos que satura a blanco cuando suenan los tres.
+//! líneas de espectro en las esquinas y un color cuyo tono sale de
+//! graves / medios / agudos y cuyo brillo sale del volumen.
 
 mod audio;
 mod escena;

@@ -1,8 +1,16 @@
 # Visualizador de música (Rust + WebAssembly)
 
 Cubos que vuelan hacia la cámara (uno por banda), muros que laten y líneas de espectro en
-las esquinas. El color es una mezcla RGB que satura: rojo = graves,
-verde = medios, azul = agudos; con los tres a la vez se ve blanco.
+las esquinas.
+
+- **Color:** rojo = graves, verde = medios, azul = agudos. Cada zona se compara con su
+  propio promedio de los últimos segundos, así que manda la que sube más de lo normal.
+  El volumen decide el brillo, y el blanco queda para el destello de los golpes fuertes.
+- **Profundidad:** cada objeto muestra el color que sonaba hace un instante, más viejo
+  cuanto más lejos; los cambios recorren el túnel hacia el fondo.
+- **Golpes:** cada bombo empuja la cámara y lanza un anillo de luz por los muros.
+
+Está hecho con:
 
 - **Render:** [macroquad](https://macroquad.rs) compilado a `wasm32-unknown-unknown`,
   en las coordenadas y con la cámara por defecto de Processing, así las constantes
@@ -25,8 +33,8 @@ También se puede abrir o arrastrar un archivo suelto, o usar el micrófono.
 
 | Archivo | Qué hace |
 | --- | --- |
-| `src/audio.rs` | FFT estilo Minim y puntajes scoreLow / scoreMid / scoreHi / scoreGlobal |
-| `src/escena.rs` | Traducción de `draw()`, `Cube` y `Mur` del sketch |
+| `src/audio.rs` | FFT estilo Minim, puntajes scoreLow / scoreMid / scoreHi / scoreGlobal detección de golpes y color |
+| `src/escena.rs` | Traducción de `draw()`, `Cube` y `Mur` del sketch, color por profundidad y onda de choque |
 | `web/index.html` | Página + panel (abrir archivo, micrófono, pausa, barra) |
 | `web/audio.js` | Reproducción, lista de `music/` y plugin que entrega las muestras a Rust |
 | `web/gl.js` | Loader JS de miniquad 0.4.11 (copiado del crate; actualizar si cambias de versión) |
@@ -35,6 +43,7 @@ También se puede abrir o arrastrar un archivo suelto, o usar el micrófono.
 ## Desarrollo
 
 ```powershell
+cargo test                # FFT, golpes y color
 cargo run                 # ventana de escritorio con señal sintética (sin audio real)
 .\build_web.ps1           # compila a wasm y arma dist/
 python -m http.server 8000 -d dist  # abrir http://localhost:8000
