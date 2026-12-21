@@ -8,7 +8,16 @@ las esquinas.
   El volumen decide el brillo, y el blanco queda para el destello de los golpes fuertes.
 - **Profundidad:** cada objeto muestra el color que sonaba hace un instante, más viejo
   cuanto más lejos; los cambios recorren el túnel hacia el fondo.
-- **Golpes:** cada bombo empuja la cámara y lanza un anillo de luz por los muros.
+- **Bombo:** empuja la cámara y lanza un anillo de luz por los muros.
+- **Caja:** inclina la cámara, alternando de lado.
+- **Platillos:** sueltan chispas.
+- **Calma y clímax:** en lo más tranquilo de la canción todo va más lento y la cámara se
+  mece; en lo más intenso el túnel acelera y se curva.
+- **Título:** el nombre de la canción cruza el túnel al empezar (`Artista - Canción.mp3`
+  se muestra en dos líneas).
+
+Teclas: espacio = pausa, ←/→ = canción, ↑/↓ = volumen, M = silencio, L = lista,
+F = pantalla completa.
 
 Está hecho con:
 
@@ -33,7 +42,7 @@ También se puede abrir o arrastrar un archivo suelto, o usar el micrófono.
 
 | Archivo | Qué hace |
 | --- | --- |
-| `src/audio.rs` | FFT estilo Minim, puntajes scoreLow / scoreMid / scoreHi / scoreGlobal detección de golpes y color |
+| `src/audio.rs` | FFT estilo Minim, puntajes scoreLow / scoreMid / scoreHi / scoreGlobal detección de bombo, caja y platillos, ánimo y color |
 | `src/escena.rs` | Traducción de `draw()`, `Cube` y `Mur` del sketch, color por profundidad y onda de choque |
 | `web/index.html` | Página + panel (abrir archivo, micrófono, pausa, barra) |
 | `web/audio.js` | Reproducción, lista de `music/` y plugin que entrega las muestras a Rust |

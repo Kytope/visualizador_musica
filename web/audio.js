@@ -25,6 +25,7 @@ const viz = {
   actual: -1,        // índice en la lista, -1 si es un archivo suelto
   colorMezcla: 0,    // 0xRRGGBB que Rust está dibujando
   colorPintado: -1,
+  tituloNuevo: null, // imagen RGBA que Rust todavía no recogió
 };
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +41,7 @@ const ui = {
   tiempo: $("tiempo"),
   volumen: $("volumen"),
   silencio: $("silencio"),
+  pantalla: $("pantalla"),
   verLista: $("ver-lista"),
   listaPanel: $("lista-panel"),
   lista: $("lista"),
@@ -83,7 +85,7 @@ function actualizarEstado() {
 }
 
 function nombreBonito(nombre) {
-  return nombre.replace(/\.[^.]+$/, "").replace(/_+/g, " ");
+  return nombre.replace(/\.[^.]+$/, "").replace(/[_ ]\d{3}k(bps)?$/i, "").replace(/_+/g, " ");
 }
 
 // --- Fuentes -----------------------------------------------------------------
@@ -104,8 +106,72 @@ function reproducirBlob(blob, titulo) {
   viz.elemento.src = viz.url;
   viz.elemento.play().catch((e) => console.warn(e));
   mostrarTitulo(titulo);
+  viz.tituloNuevo = dibujarTitulo(titulo);
   ui.barra.disabled = false;
   marcarActual();
+}
+
+// Título que flota en el túnel: se dibuja aquí y Rust lo usa como textura.
+// "Artista - Canción" va en dos tamaños. El tamaño debe coincidir con audio.rs.
+const TITULO_ANCHO = 1280;
+const TITULO_ALTO = 320;
+
+function dibujarTitulo(texto) {
+  const lienzo = document.createElement("canvas");
+  lienzo.width = TITULO_ANCHO;
+  lienzo.height = TITULO_ALTO;
+  const c = lienzo.getContext("2d", { willReadFrequently: true });
+  const fuente = (px, peso) => (c.font = `${peso} ${px}px "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`);
+  const maximo = TITULO_ANCHO - 60;
+  const recortar = (s) => {
+    if (c.measureText(s).width <= maximo) return s;
+    while (s && c.measureText(s + "…").width > maximo) s = s.slice(0, -1);
+    return s.trimEnd() + "…";
+  };
+  c.textAlign = "center";
+  c.textBaseline = "middle";
+  c.fillStyle = "#fff";
+  c.shadowColor = "#000";
+  c.shadowBlur = 16;
+  c.strokeStyle = "rgb(0 0 0 / 0.75)";
+  c.lineWidth = 12;
+  c.lineJoin = "round";
+  // Con borde oscuro, para que se lea sobre cubos claros.
+  const escribir = (s, y) => {
+    c.strokeText(s, TITULO_ANCHO / 2, y);
+    c.fillText(s, TITULO_ANCHO / 2, y);
+  };
+
+  const corte = texto.indexOf(" - ");
+  const artista = corte > 0 ? texto.slice(0, corte).trim() : "";
+  const cancion = corte > 0 ? texto.slice(corte + 3).trim() : texto;
+
+  // La canción en una línea si cabe; si no, más chica y en dos.
+  fuente(92, 700);
+  let lineas = [cancion];
+  let alto = 104;
+  if (c.measureText(cancion).width > maximo) {
+    fuente(64, 700);
+    alto = 76;
+    let primera = "";
+    const palabras = cancion.split(/\s+/);
+    while (palabras.length && c.measureText((primera + " " + palabras[0]).trim()).width <= maximo) {
+      primera = (primera + " " + palabras.shift()).trim();
+    }
+    lineas = primera ? [primera, palabras.join(" ")].filter(Boolean) : [cancion];
+  }
+  let y = (TITULO_ALTO - lineas.length * alto - (artista ? 60 : 0)) / 2;
+  if (artista) {
+    fuente(42, 400);
+    escribir(recortar(artista), y + 30);
+    y += 60;
+    fuente(alto === 104 ? 92 : 64, 700);
+  }
+  for (const l of lineas) {
+    escribir(recortar(l), y + alto / 2);
+    y += alto;
+  }
+  return c.getImageData(0, 0, TITULO_ANCHO, TITULO_ALTO).data;
 }
 
 function reproducirArchivo(archivo) {
@@ -204,13 +270,19 @@ aplicarVolumen();
 // --- Plugin para miniquad: expone las muestras a Rust ------------------------
 miniquad_add_plugin({
   name: "viz_audio",
-  version: 2,
+  version: 3,
   register_plugin(importObject) {
     importObject.env.viz_muestras = function (ptr, len) {
       if (!viz.analizador || len !== N_MUESTRAS) return 0;
       // La memoria de wasm puede crecer: crear la vista en cada llamada.
       viz.analizador.getFloatTimeDomainData(new Float32Array(wasm_memory.buffer, ptr, len));
       return len;
+    };
+    importObject.env.viz_titulo = function (ptr, len) {
+      if (!viz.tituloNuevo || len !== viz.tituloNuevo.length) return 0;
+      new Uint8Array(wasm_memory.buffer, ptr, len).set(viz.tituloNuevo);
+      viz.tituloNuevo = null;
+      return 1;
     };
     importObject.env.viz_color_mezcla = function (rgb) {
       viz.colorMezcla = rgb >>> 0;
@@ -369,6 +441,23 @@ ui.pausa.addEventListener("click", alternarPausa);
 ui.anterior.addEventListener("click", () => reproducirPista(viz.actual - 1));
 ui.siguiente.addEventListener("click", () => reproducirPista(viz.actual + 1));
 
+// --- Pantalla completa (toda la página, para conservar el panel) --------------
+// En iPhone no existe: ahí se oculta el botón.
+ui.pantalla.hidden = !document.fullscreenEnabled;
+function alternarPantalla() {
+  if (!document.fullscreenEnabled) return;
+  const cambio = document.fullscreenElement
+    ? document.exitFullscreen()
+    : document.documentElement.requestFullscreen({ navigationUI: "hide" });
+  cambio.catch((e) => console.warn(e));
+}
+document.addEventListener("fullscreenchange", () => {
+  const completa = !!document.fullscreenElement;
+  ui.pantalla.setAttribute("aria-label", completa ? "Salir de pantalla completa" : "Pantalla completa");
+  ui.pantalla.title = (completa ? "Salir de pantalla completa" : "Pantalla completa") + " (F)";
+});
+ui.pantalla.addEventListener("click", alternarPantalla);
+
 // --- Teclado -----------------------------------------------------------------
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -393,6 +482,9 @@ window.addEventListener("keydown", (e) => {
     case "ArrowDown":
       e.preventDefault();
       cambiarVolumen(-5);
+      break;
+    case "KeyF":
+      if (!e.repeat) alternarPantalla();
       break;
     case "KeyM":
       alternarSilencio();

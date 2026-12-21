@@ -6,13 +6,14 @@
 //! z = (height/2)/tan(30°)). Así todas las constantes del sketch valen tal cual.
 //! Todo lo que el sketch hace "por frame" se escala por `frames` (dt * 60).
 //!
-//! Agregados que no están en el sketch: el empujón de cámara, la onda de choque
-//! y el color por profundidad (cada objeto usa el color que sonaba hace
+//! Agregados que no están en el sketch: el empujón de cámara y la onda de choque
+//! (bombo), el giro (caja), las chispas (platillos), la calma y el clímax, el
+//! título flotante y el color por profundidad (cada objeto usa el color que sonaba hace
 //! `retardo(z)` segundos, así los cambios recorren el túnel hacia el fondo).
 
 use std::collections::VecDeque;
 
-use crate::audio::{Analizador, SPEC, SPEC_HI};
+use crate::audio::{Analizador, SPEC, SPEC_HI, TITULO_ALTO, TITULO_ANCHO, titulo_nuevo};
 
 // Avisa a la interfaz web el color global de la mezcla (0xRRGGBB) para que
 // los controles lo usen. Implementada en `web/audio.js`.
@@ -41,6 +42,18 @@ const RETARDO_FONDO: f32 = 1.5;
 /// Velocidad de la onda de choque (unidades por segundo) y ancho de su halo.
 const VEL_ONDA: f32 = 7000.0;
 const HALO_ONDA: f32 = 450.0;
+/// Giro de la cámara con cada caja, en radianes.
+const GIRO: f32 = 0.06;
+/// Chispas por golpe de platillo, cuánto viven (segundos) y tope total.
+const CHISPAS: usize = 12;
+const VIDA_CHISPA: f32 = 0.55;
+const MAX_CHISPAS: usize = 240;
+/// Cuánto se curva el fondo del túnel en pleno clímax.
+const CURVA: f32 = 2200.0;
+/// Cuánto se mece la cámara en la calma.
+const VAIVEN: f32 = 70.0;
+/// Segundos que dura el título en pantalla.
+const DURA_TITULO: f32 = 6.0;
 
 /// color(r, g, b) de Processing: canales 0..255 que saturan.
 fn rgb(r: f32, g: f32, b: f32, a: f32) -> Color {
@@ -152,7 +165,40 @@ struct Onda {
     fuerza: f32,
 }
 
+/// Destello con forma de estrella que nace con un platillo.
+struct Chispa {
+    x: f32,
+    y: f32,
+    z: f32,
+    tam: f32,
+    edad: f32,
+}
+
+/// Nombre de la canción que flota en el túnel cuando empieza.
+struct Titulo {
+    textura: Texture2D,
+    edad: f32,
+}
+
+impl Titulo {
+    /// Profundidad y opacidad: llega desde el fondo, flota y sale por la cámara.
+    fn trayecto(&self) -> (f32, f32) {
+        let t = self.edad;
+        let salida = ((t - (DURA_TITULO - 1.0)) / 1.0).max(0.0);
+        let llegada = (1.0 - t / 1.4).max(0.0);
+        let z = -350.0 + 30.0 * t - 6000.0 * llegada.powi(3) + 900.0 * salida.powi(2);
+        (z, (t / 0.8).min(1.0) * (1.0 - salida))
+    }
+}
+
 pub struct Escena {
+    chispas: Vec<Chispa>,
+    /// Sentido del próximo giro: alterna con cada caja.
+    lado: f32,
+    /// Reloj de los movimientos lentos.
+    reloj: f32,
+    titulo: Option<Titulo>,
+    pixeles: Vec<u8>,
     historial: Historial,
     ondas: Vec<Onda>,
     cubos: Vec<Cubo>,
@@ -179,6 +225,11 @@ impl Escena {
         Self {
             historial: Historial::default(),
             ondas: Vec::new(),
+            chispas: Vec::new(),
+            lado: 1.0,
+            reloj: 0.0,
+            titulo: None,
+            pixeles: Vec::new(),
             cubos: (0..nb_cubos).map(|_| Cubo::new(ancho)).collect(),
             murs,
             ancho,
@@ -202,28 +253,64 @@ impl Escena {
             o.z -= VEL_ONDA * dt;
         }
         self.ondas.retain(|o| o.z > Mur::STARTING_Z);
-        if an.hay_golpe() {
-            self.ondas.push(Onda { z: Mur::MAX_Z, fuerza: an.pulso() });
+        if an.bombo().hay_golpe() {
+            self.ondas.push(Onda { z: Mur::MAX_Z, fuerza: an.bombo().pulso() });
         }
         let ondas = &self.ondas;
+        if an.caja().hay_golpe() {
+            self.lado = -self.lado;
+        }
+        if an.platillos().hay_golpe() && self.chispas.len() + CHISPAS <= MAX_CHISPAS {
+            for _ in 0..CHISPAS {
+                self.chispas.push(Chispa {
+                    x: rand::gen_range(0.0, ancho),
+                    y: rand::gen_range(0.0, ALTO),
+                    z: rand::gen_range(-3500.0, 100.0),
+                    tam: rand::gen_range(20.0, 48.0) * (0.5 + 0.5 * an.platillos().pulso()),
+                    edad: 0.0,
+                });
+            }
+        }
+        for c in &mut self.chispas {
+            c.edad += dt;
+        }
+        self.chispas.retain(|c| c.edad < VIDA_CHISPA);
+        if titulo_nuevo(&mut self.pixeles) {
+            let textura = Texture2D::from_rgba8(TITULO_ANCHO, TITULO_ALTO, &self.pixeles);
+            self.titulo = Some(Titulo { textura, edad: 0.0 });
+        }
+
+        // Calma y clímax, 0..1 cada uno; en lo normal los dos valen 0.
+        let calma = ((0.35 - an.animo()) / 0.35).clamp(0.0, 1.0);
+        let climax = ((an.animo() - 0.7) / 0.3).clamp(0.0, 1.0);
+        let ritmo = 1.0 - 0.5 * calma + 0.7 * climax;
+        self.reloj += dt;
         // Fondo casi negro, como el del sketch; el destello no lo aclara.
         clear_background(oscurecer(mezcla, 0.04, 255.0));
 
         // Cámara por defecto de Processing.
         let ojo_z = (ALTO / 2.0) / 30f32.to_radians().tan();
         // Cada golpe la empuja hacia adelante y vuelve sola a su lugar.
-        let ojo = vec3(0.0, 0.0, ojo_z - EMPUJON * an.pulso());
+        let ojo = vec3(0.0, 0.0, ojo_z - EMPUJON * an.bombo().pulso())
+            + vec3((self.reloj * 0.5).sin(), (self.reloj * 0.37).cos(), 0.0) * VAIVEN * calma;
+        // Cada caja la inclina, alternando de lado.
+        let giro = GIRO * an.caja().pulso() * self.lado;
         set_camera(&Camera3D {
             position: ojo,
             target: Vec3::ZERO,
-            up: Vec3::Y,
+            up: vec3(giro.sin(), giro.cos(), 0.0),
             fovy: 60f32.to_radians(),
             z_near: ojo_z / 10.0,
             z_far: ojo_z * 10.0,
             ..Default::default()
         });
         // Coordenadas de Processing -> mundo (centrado, y hacia arriba).
-        let p = |x: f32, y: f32, z: f32| vec3(x - ancho / 2.0, ALTO / 2.0 - y, z);
+        // En el clímax el túnel se curva, más cuanto más lejos.
+        let rumbo = vec2((self.reloj * 0.6).cos(), (self.reloj * 0.43).sin() * 0.6) * CURVA * climax;
+        let p = |x: f32, y: f32, z: f32| {
+            let d = rumbo * (z / 10000.0).powi(2);
+            vec3(x - ancho / 2.0 + d.x, ALTO / 2.0 - y + d.y, z)
+        };
 
         // --- Cubos ----------------------------------------------------------
         let mut caras = Lote::default();
@@ -252,7 +339,7 @@ impl Escena {
                 }
             }
 
-            c.z += (1.0 + intensidad / 5.0 + (global / 150.0).powi(2)) * frames;
+            c.z += (1.0 + intensidad / 5.0 + (global / 150.0).powi(2)) * ritmo * frames;
             if c.z >= Cubo::MAX_Z {
                 c.x = rand::gen_range(0.0, ancho);
                 c.y = rand::gen_range(0.0, ALTO);
@@ -315,6 +402,16 @@ impl Escena {
                 trazos.linea(e[k], e[(k + 1) % 4], px.max(1.5), color);
             }
         }
+
+        // --- Chispas ---------------------------------------------------------
+        for c in &self.chispas {
+            let vida = 1.0 - c.edad / VIDA_CHISPA;
+            let mut color = aclarar(historial.en(c.z), 0.7);
+            color.a = vida;
+            let r = c.tam * (0.4 + 0.6 * vida);
+            trazos.linea(p(c.x - r, c.y, c.z), p(c.x + r, c.y, c.z), 3.5, color);
+            trazos.linea(p(c.x, c.y - r, c.z), p(c.x, c.y + r, c.z), 3.5, color);
+        }
         trazos.dibujar();
 
         // --- Murs (rectángulos transparentes), del fondo hacia el frente ---
@@ -346,9 +443,33 @@ impl Escena {
                 draw_cube(centro, tam, None, oscurecer(color, 0.75 + 0.25 * luz, a2));
             }
 
-            m.z += (global / 150.0).powi(2) * frames;
+            m.z += (global / 150.0).powi(2) * ritmo * frames;
             if m.z >= Mur::MAX_Z {
                 m.z = Mur::STARTING_Z;
+            }
+        }
+
+        // --- Título: al final, para que nada lo tape ---------------------------
+        if let Some(t) = &mut self.titulo {
+            t.edad += dt;
+            let (z, alfa) = t.trayecto();
+            let w = (ancho * 1.05).min(1750.0);
+            let h = w * TITULO_ALTO as f32 / TITULO_ANCHO as f32;
+            let (x, y) = (ancho / 2.0, ALTO * 0.4);
+            let mut color = aclarar(mezcla, 0.75);
+            color.a = alfa.clamp(0.0, 1.0);
+            let v = |dx: f32, dy: f32| {
+                Vertex::new2(p(x + dx * w, y + dy * h, z), vec2(dx + 0.5, dy + 0.5), color)
+            };
+            // Sin prueba de profundidad: los cubos cercanos no deben cortarlo.
+            unsafe { get_internal_gl() }.quad_gl.depth_test(false);
+            draw_mesh(&Mesh {
+                vertices: vec![v(-0.5, -0.5), v(0.5, -0.5), v(0.5, 0.5), v(-0.5, 0.5)],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                texture: Some(t.textura.clone()),
+            });
+            if t.edad >= DURA_TITULO {
+                self.titulo = None;
             }
         }
 
